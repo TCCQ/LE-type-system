@@ -149,6 +149,18 @@ class Parser:
             return ClearenceLabel(public=tok.kind == TokenKind.PUBLIC)
         raise self._unexpected("'public' or 'private'")
 
+    def parse_optional_label(self) -> ClearenceLabel | None:
+        if self.match(TokenKind.COLONCOLON):
+            return self.parse_visibility()
+        return None
+
+    def parse_type_with_label(self) -> NominalType:
+        typ = self.parse_type()
+        label = self.parse_optional_label()
+        if label is None:
+            label = PUBLIC_LABEL
+        return NominalType(typ, label)
+
     def parse_proc_defn(self) -> Procedure[T]:
         self.expect(TokenKind.PROC, "'proc'")
         name_tok = self.expect(TokenKind.IDENTIFIER, "procedure name")
@@ -159,9 +171,9 @@ class Parser:
         self.expect(TokenKind.RPAREN, "')' after procedure arguments")
 
         self.expect(TokenKind.COLON, "':' after procedure signature")
-        rt = NominalType(self.parse_type(), PUBLIC_LABEL)
-
+        rt = self.parse_type_with_label()  # was: NominalType(parse_type(), PUBLIC_LABEL)
         self.expect(TokenKind.EQ, "'=' before procedure body")
+
         body = self.parse_block()
         return Procedure(
             t=None, name=name, argts=[a.t for a in args], rt=rt, args=args, body=body
@@ -179,8 +191,7 @@ class Parser:
     def parse_p_arg(self) -> Var[T]:
         name_tok = self.expect(TokenKind.IDENTIFIER, "argument name")
         self.expect(TokenKind.COLON, "':' after argument name")
-        typ = self.parse_type()
-        return Var(t=NominalType(typ, PUBLIC_LABEL), name=name_tok.lexeme)
+        return Var(t=self.parse_type_with_label(), name=name_tok.lexeme)
 
     # ------------------------------------------------------------------
     # types
@@ -225,10 +236,11 @@ class Parser:
             names = self.parse_name_list()
             self.expect(TokenKind.COLON, "':' after local variable name list")
             typ = self.parse_type()
+            label = self.parse_optional_label()
+            if label is None:
+                label = PUBLIC_LABEL
             self.expect(TokenKind.SEMICOLON, "';' after local variable declaration")
-            defs.extend(
-                Var(t=NominalType(typ, PUBLIC_LABEL), name=n) for n in names
-            )
+            defs.extend(Var(t=NominalType(typ, label), name=n) for n in names)
         return defs
 
     def parse_name_list(self) -> list[str]:

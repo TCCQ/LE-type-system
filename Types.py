@@ -114,6 +114,7 @@ class ProcedureDeriv:
     name: str
     args: list[VarDeriv]
     rt: Deriv
+    rt_label: ClearenceLabel
     body: BlockDeriv
 
 @dataclass

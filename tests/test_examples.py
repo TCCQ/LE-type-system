@@ -40,8 +40,11 @@ from Types import (
     SkipDeriv,
     StatementDeriv,
     WhileDeriv,
+    ClearenceLabel,
+    NominalType,
+    ProcedureDeriv,
 )
-
+from Proof import prove_proc
 
 # ---------------------------------------------------------------------------
 # inline example sources
@@ -904,3 +907,164 @@ def test_bad_source(source, exc_type, line, message_substr):
     assert message_substr in str(err), (
         f"expected {message_substr!r} in message {str(err)!r}"
     )
+
+# ---------------------------------------------------------------------------
+# explicit labels on procedure locals, arguments, and return types
+# ---------------------------------------------------------------------------
+
+def test_parser_accepts_explicit_labels_on_proc_parts():
+    parsed = parse("""
+module M = {
+    proc f(x : int :: private, y : bool :: public) : int :: private = {
+        var tmp : int :: private;
+        var u : bool :: public;
+        tmp <- x;
+        return tmp;
+    }
+}
+""")
+    [mod] = parsed
+    [proc] = mod.procs
+    assert isinstance(proc.args[0].t, NominalType)
+    assert proc.args[0].t.label == ClearenceLabel(public=False)
+    assert isinstance(proc.args[1].t, NominalType)
+    assert proc.args[1].t.label == ClearenceLabel(public=True)
+    assert isinstance(proc.rt, NominalType)
+    assert proc.rt.label == ClearenceLabel(public=False)
+    assert proc.body.localDefs[0].t.label == ClearenceLabel(public=False)
+    assert proc.body.localDefs[1].t.label == ClearenceLabel(public=True)
+
+
+def test_parser_defaults_proc_part_labels_to_public():
+    parsed = parse("""
+module M = {
+    proc f(x : int) : int = {
+        var tmp : int;
+        tmp <- x;
+        return tmp;
+    }
+}
+""")
+    [mod] = parsed
+    [proc] = mod.procs
+    assert proc.args[0].t.label == ClearenceLabel(public=True)
+    assert proc.rt.label == ClearenceLabel(public=True)
+    assert proc.body.localDefs[0].t.label == ClearenceLabel(public=True)
+
+
+def test_typecheck_preserves_arg_and_local_labels():
+    parsed = parse("""
+module M = {
+    proc f(x : int :: private) : int = {
+        var tmp : int :: private;
+        tmp <- x;
+        return tmp;
+    }
+}
+""")
+    [mod] = check_program(parsed)
+    [proc] = mod.procs
+    pd = proc.t.d
+    assert isinstance(pd, ProcedureDeriv)
+    assert isinstance(pd.args[0].l, ClearenceLabel)
+    assert pd.args[0].l.public is False
+    bd = pd.body
+    assert isinstance(bd, BlockDeriv)
+    assert bd.localDefs[0].l.public is False
+
+# ---------------------------------------------------------------------------
+# proof-goal construction (prove_proc)
+# ---------------------------------------------------------------------------
+
+def _proof_for(source: str, module_publics: list[str]) -> str:
+    [mod] = check_program(parse(source))
+    [proc] = mod.procs
+    pd = proc.t.d
+    assert isinstance(pd, ProcedureDeriv)
+    return prove_proc(f"{mod.name.name}.{proc.name.name}",
+                      module_publics, pd)
+
+
+def test_prove_proc_no_args_no_return_uses_module_publics_only():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    var x : int :: private;
+    proc f() : unit = {
+        x <- 0;
+    }
+}
+""", ["M.y"])
+    assert "={M.y} ==> ={M.y}" in proof
+    assert "res" not in proof.split("proof.")[0]
+
+
+def test_prove_proc_public_arg_added_to_pre_only():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    proc f(a : int :: public) : unit = {
+        y <- a;
+    }
+}
+""", ["M.y"])
+    assert "={a, M.y} ==> ={M.y}" in proof
+
+
+def test_prove_proc_private_arg_excluded_from_pre():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    proc f(a : int :: private) : unit = {
+        y <- 0;
+    }
+}
+""", ["M.y"])
+    assert "={M.y} ==> ={M.y}" in proof
+
+
+def test_prove_proc_public_return_adds_res_to_post():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    proc f() : int :: public = {
+        return y;
+    }
+}
+""", ["M.y"])
+    assert "={M.y} ==> ={res, M.y}" in proof
+
+
+def test_prove_proc_private_return_excluded_from_post():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    proc f() : int :: private = {
+        return y;
+    }
+}
+""", ["M.y"])
+    assert "={M.y} ==> ={M.y}" in proof
+
+
+def test_prove_proc_unit_return_never_adds_res():
+    proof = _proof_for("""
+module M = {
+    var y : int :: public;
+    proc f() : unit :: public = {
+        y <- 0;
+    }
+}
+""", ["M.y"])
+    assert "={M.y} ==> ={M.y}" in proof
+    assert "res" not in proof.split("proof.")[0]
+
+
+def test_prove_proc_empty_publics_uses_true():
+    proof = _proof_for("""
+module M = {
+    proc f() : unit = {
+    }
+}
+""", [])
+    assert "true ==> true" in proof

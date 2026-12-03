@@ -7,23 +7,39 @@ from Types import *
 type goal = str
 type proof = str
 
-def _match(publics: list[str]) -> str:
-    s = ""
-    for p in publics:
-        s += p + ", "
-    return f"={{ {s[:-2]} }}"
+def _match(names: list[str]) -> str:
+    if not names:
+        return "true"
+    return f"={{{', '.join(names)}}}"
 
-def _equiv(procName: str, publics: list[str]) -> str:
-    s = _match(publics)
-    return f"equiv [{procName} ~ {procName} : {s} ==> {s} ]"
 
-def prove_proc(procName: str, module_publics: list[str], tree: ProcedureDeriv) -> proof:
-    # TODO include arugements here
-    goal = _match(module_publics)
-    body = f"proc.\n{_prove_block(goal, tree.body)}"
+def _public_names(vars: list[VarDeriv]) -> list[str]:
+    return [v.n for v in vars
+            if isinstance(v.l, ClearenceLabel) and v.l.public]
+
+
+def _equiv(procName: str, pre_parts: list[str], post_parts: list[str]) -> str:
+    return (f"equiv [{procName} ~ {procName} : "
+            f"{_match(pre_parts)} ==> {_match(post_parts)} ]")
+
+
+def prove_proc(procName: str, module_publics: list[str],
+               tree: ProcedureDeriv) -> proof:
+    pre_parts = _public_names(tree.args) + list(module_publics)
+
+    post_parts = list(module_publics)
+    rt_prim = tree.rt.t if isinstance(tree.rt, LiteralDeriv) else None
+    if (rt_prim is not None
+            and rt_prim.pt != "unit"
+            and tree.rt_label.public):
+        post_parts = ["res"] + post_parts
+
+    body_goal = _match(pre_parts)          # for while/seq: pre, not post
+    body = f"proc.\n{_prove_block(body_goal, tree.body)}"
+
     safeName = procName.replace(".", "_")
     return f"""lemma {safeName}_LE :
-{_equiv(procName, module_publics)}.
+{_equiv(procName, pre_parts, post_parts)}.
 proof.
 {body}
 qed.

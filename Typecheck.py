@@ -408,9 +408,9 @@ def check_proc(
                 "duplicates an argument"
             )
     body = check_block(p.body, local, procs, _PUBLIC)
-    t, _ = _nom(p.rt)
+    t, rl = _nom(p.rt)
     pd = ProcedureDeriv(
-        name=p.name.name, args=ads, rt=LiteralDeriv(t or _UNKNOWN), body=_block(body)
+        name=p.name.name, args=ads, rt=LiteralDeriv(t or _UNKNOWN), rt_label=rl, body=_block(body)
     )
     return Procedure(
         t=CheckedType(t=None, d=pd),
