@@ -1,0 +1,47 @@
+prover [].
+require import AllCore.
+require import IntDiv.
+
+module M = {
+    var x : int  (* private *)
+    var y : int  (* public *)
+    var z : int  (* public *)
+
+    proc f() : unit = {
+        if (y < z) {
+            while (y < z) {
+                x <- x + y;
+                y <- y + 1;
+            }
+        } elif (y = z) {
+        } else {
+            while (z < y) {
+                x <- x + y;
+                y <- y - 1;
+            }
+        }
+    }
+}.
+lemma M_f_LE :
+equiv [M.f ~ M.f : ={ M.y, M.z } ==> ={ M.y, M.z } ].
+proof.
+proc.
+if. (* if sync condition *) progress.
+(* if left *)
+  while (={ M.y, M.z }).
+  (* while inv. holds *) sp 2 2. skip; progress. 
+  (* while prefix *) skip; progress.
+  (* elided skip for an empty tail for if rule  *)
+(* if right *)
+  if. (* if sync condition *) progress.
+  (* if left *)
+    skip; progress.
+    (* elided skip for an empty tail for if rule  *)
+  (* if right *)
+    while (={ M.y, M.z }).
+    (* while inv. holds *) sp 2 2. skip; progress.
+    (* while prefix *) skip; progress.
+    (* elided skip for an empty tail for if rule  *)
+  (* elided skip for an empty tail for if rule  *)
+qed.
+
