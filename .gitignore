@@ -4,3 +4,14 @@ TAGS
 __pycache__
 .mypy_cache
 .idea
+
+slides/slides.aux
+slides/slides.bbl
+slides/slides.bcf
+slides/slides.blg
+slides/slides.log
+slides/slides.nav
+slides/slides.out
+slides/slides.run.xml
+slides/slides.snm
+slides/slides.toc

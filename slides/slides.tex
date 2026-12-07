@@ -1,0 +1,165 @@
+\documentclass[aspectratio=1610]{beamer}
+%% \hypersetup{
+%%         unicode=true,
+%%         linkcolor=blue,
+%%         anchorcolor=blue,
+%%         citecolor=green,
+%%         filecolor=black,
+%%         urlcolor=blue
+%%     }
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{multicol}
+\usepackage{listings}
+\usepackage{qtree}
+%% \usepackage[cache=false]{minted}
+%% \usepackage{textcomp}
+
+\usepackage[backend=biber,style=authortitle]{biblatex}
+\addbibresource{references.bib}
+
+\input{smile_styles}
+
+\newcommand{\todo}[1]{\textcolor{red}{#1}}
+
+
+\lstdefinestyle{mystyle}{
+    %% backgroundcolor=\color{backcolour},   
+    %% commentstyle=\color{codegreen},
+    %% keywordstyle=\color{magenta},
+    %% numberstyle=\tiny\color{codegray},
+    %% stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\footnotesize,
+    moredelim=[s][\color{blue}]{(*}{*)},
+    breakatwhitespace=false,         
+    breaklines=true,                 
+    captionpos=b,                    
+    keepspaces=true,                 
+    numbers=left,                    
+    numbersep=5pt,                  
+    showspaces=false,                
+    showstringspaces=false,
+    showtabs=false,                  
+    tabsize=2
+}
+
+\lstset{style=mystyle}
+\setlength{\columnsep}{1cm}
+
+\title{Low Equivalence Via Types}
+\author{Thomas Ulmer, Ian Ayers}
+\date\today
+
+\begin{document}
+
+\begin{frame}[plain]
+  \titlepage
+\end{frame}
+
+\begin{frame}
+  \frametitle{Introduction}
+  \begin{itemize}
+  \item Our goal is to produce EasyCrypt proofs of Low Equivalence mechanically from type information in the source program
+  \item We prioritize ease of proof generation over language expressively
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Language Definition}
+  \begin{multicols}{2}
+  \begin{itemize}
+  \item We will work with our \texttt{while} language, ie. deterministic prodcedural programs with simple types
+  \item We enrich all variables (global, local, argument, and return) with 1 bit privacy labels
+  \item We take the semantics and evaluation for \texttt{while} exactly by simply stripping off said labels after typechecking
+  \end{itemize}
+  \columnbreak
+  \lstinputlisting{../tests/As3.ec}
+  \end{multicols}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Typechecking}
+  \begin{itemize}
+  \item In addition to checking the primitive types in the usual way we want to use the labels on variables to check for information leakage
+  \item Expression rules:
+    \begin{itemize}
+    \item Literals: All have label $\bot$
+    \item Variables: Variable $x$ has declared label $L_x$
+    \item Primitives: All take max of arguments.
+    \end{itemize}
+  \item Statement rules:
+    \begin{itemize}
+    \item Assignment: $L_{LHS} \geq \mathrm{max}(L_{RHS}, L_{pc})$ 
+    \item If: Condition label $L_c$ can be anything, but for each branch $L_{pc} = L_c$
+    \item While\footcite{termination}: Condition label $L_c = L_{pc} = \mathrm{Low}$
+    \item Procedure Call: Same as Assignment but with the declared labels from the procedure
+    \end{itemize}
+  \end{itemize}
+\end{frame}
+
+\begin{frame}
+  \frametitle{Implementattion}
+    \begin{itemize}
+    \item Typechecking on the the Ast adds a pointer to the root of some derivation tree
+    \item Derivation trees track sequencing and represent witnesses to the label rules\
+    \item EC Proof is just pretty printed deriv tree
+    \end{itemize}
+    \footnotesize
+    \setlength{\qtreepadding}{2pt}
+    \Tree[.if [.sync ] 
+              [.left [.while [.invariant [.sp [.skip ] ] ] [.prefix [.skip ] ] ] [.skip ] ]
+              [.right [.if [.sync ]
+                           [.left [.skip ] ]
+                           [.right [.while [.invariant [.sp [.skip ] ] ] [.prefix [.skip ] ] ] ] ] ] ]
+\end{frame}
+
+\begin{frame}{Worked Example}
+  \begin{multicols}{2}
+    \lstinputlisting[xleftmargin=0.5cm]{../tests/As3.ec}
+    \columnbreak
+    \begin{itemize}
+    \item Straight from assignment 3
+    \item No \texttt{smt} necessary, just recursively unpack
+    \item All control flow public with interior private assignment
+    \end{itemize}
+  \end{multicols}
+\end{frame}
+
+\begin{frame}{Worked Example 2}
+      \lstinputlisting[linerange={25-},numbers=none]{as3out.proof}
+\end{frame}
+
+
+\begin{frame}{What's the deal with the loop condition}
+  \begin{multicols}{2}
+    \begin{itemize}
+    \item EC is termination sensitive, both sides of any async must be proven to terminate with $\iff$ relation
+    \item Exactly the Halting Problem
+    \item Certainly don't allow iterate on private variables directly
+    \item Also never allow iterating under a private control flow\footcite{termination}\footcite{covertflow}
+    \item Simply exhaust each side recursively
+    \end{itemize}
+    \columnbreak
+    \lstinputlisting{async-term.ec}
+  \end{multicols}
+
+\end{frame}
+
+\begin{frame}{Extensions and Further Thoughts}
+  \begin{itemize}
+  \item Obviously very restrictive
+  \item Can generalize labels to a lattice
+  \item Should the priority be maximizing the number of programs that typecheck?
+  \item How much nondeterminism can we tolerate at compile time?
+  \item How much can we rely on \texttt{smt}?
+  \item Mixing hand written proofs on the interesting bits with generated proofs for glue?
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Bibliography}
+  \printbibliography
+\end{frame}
+
+\end{document}
