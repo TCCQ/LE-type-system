@@ -12,13 +12,12 @@ module M = {
             i <- i + 1;
         }
 
-        if (acc > 100) {
-            return acc;
-        } elif (acc > 50) {
-            return acc * 2;
-        } else {
-            return 0;
+        if (acc <= 50) {
+            acc <- 0;
+        } elif (acc <= 100) {
+            acc <- acc * 2;
         }
+        return acc;
     }
 
     proc helper(x : int) : int = {

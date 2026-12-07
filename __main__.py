@@ -8,7 +8,7 @@ from Ast import Module
 from Lexer import LexError
 from Parser import ParseError, parse
 from Pretty import print_input, print_output_ec, print_output_max, print_output_min
-from Proof import prove_proc
+from Proof import ProofGenerationError, prove_proc
 from Typecheck import TypecheckError, check_program
 from Types import ClearenceLabel, OutputType, VarDeriv, ProcedureDeriv
 
@@ -111,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         path = _write_temp(_render_output(checked))
+    except ProofGenerationError as e:
+        print(f"{filename}: error: {e}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"{filename}: error: cannot write temporary output: {e}",
               file=sys.stderr)

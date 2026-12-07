@@ -270,10 +270,7 @@ class EcPrinter(Printer[OutputType]):
 
     def statement(self, s: Statement[OutputType]) -> list[str]:
         if isinstance(s, Return):
-            return [
-                "(* TODO: EasyCrypt only allows a single return at the end "
-                "of a procedure *)"
-            ]
+            raise ValueError("misplaced return in checked AST")
         return super().statement(s)
 
     def expression(self, e: Expr[OutputType]) -> str:

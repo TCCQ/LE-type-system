@@ -3,6 +3,10 @@ from dataclasses import dataclass, field
 from typing import Optional, Any
 from Ast import *
 from Types import *
+from typing import Literal as TypingLiteral, assert_never
+
+from Pretty import EcPrinter
+from Typecheck import deriv_label
 
 type goal = str
 type proof = str
@@ -22,6 +26,24 @@ def _equiv(procName: str, pre_parts: list[str], post_parts: list[str]) -> str:
     return (f"equiv [{procName} ~ {procName} : "
             f"{_match(pre_parts)} ==> {_match(post_parts)} ]")
 
+class ProofGenerationError(Exception):
+    pass
+
+
+class _ResultPrinter(EcPrinter):
+    """Print a return expression in one of the two EasyCrypt memories."""
+
+    def __init__(self, module: str, local_names: set[str], side: int):
+        super().__init__(lambda t: t.t.pt if t.t else "?")
+        self.module = module
+        self.local_names = local_names
+        self.side = side
+
+    def expression(self, e: Expr[OutputType]) -> str:
+        if isinstance(e, Var):
+            name = e.name if e.name in self.local_names else f"{self.module}.{e.name}"
+            return f"{name}{{{self.side}}}"
+        return super().expression(e)
 
 def prove_proc(procName: str, module_publics: list[str],
                tree: ProcedureDeriv) -> proof:
@@ -34,8 +56,26 @@ def prove_proc(procName: str, module_publics: list[str],
             and tree.rt_label.public):
         post_parts = ["res"] + post_parts
 
-    body_goal = _match(pre_parts)          # for while/seq: pre, not post
-    body = f"proc.\n{_prove_block(body_goal, tree.body)}"
+    steps = ["proc."]
+
+    if _public_names(tree.args) or "res" in post_parts:
+        exit_goal = _match(pre_parts)
+
+        if "res" in post_parts and tree.final_result is not None:
+            local_names = {v.n for v in tree.args + tree.body.localDefs}
+            module = procName.rpartition(".")[0]
+            left, right = (
+                _ResultPrinter(module, local_names, side).expression(tree.final_result)
+                for side in (1, 2)
+            )
+            exit_goal += f" /\\ (({left}) = ({right}))"
+
+        n = _length(tree.body.statements)
+        steps.append(f"seq {n} {n} : ({exit_goal}); last by skip => />.")
+
+    public_locals = _public_names(tree.body.localDefs)
+    steps.append(_prove_statement(pre_parts, public_locals, tree.body.statements) + ".")
+    body = "\n".join(steps)
 
     safeName = procName.replace(".", "_")
     return f"""lemma {safeName}_LE :
@@ -45,46 +85,156 @@ proof.
 qed.
 """
 
-def _prove_block(top_goal: goal, block: BlockDeriv) -> proof:
-    # TODO append to goal based on local var labels
-    return _prove_statement(top_goal, block.statements)
+def _cases(tactic: str, *branches: str) -> str:
+    return tactic + "; [\n" + "\n| ".join(branches) + "\n]"
 
-def _prove_statement(top_goal: goal, stmt: StatementDeriv) -> proof:
-    if isinstance(stmt,AssignsDeriv):
-        p = _prove_statement(top_goal, stmt.tail)
+
+def _one_side(
+    stmt: StatementDeriv,
+    side: TypingLiteral[1, 2],
+    rest: str,
+) -> str:
+    """Consume this run's arm, then continue with the remaining proof."""
+    if isinstance(stmt, SkipDeriv):
+        return rest
+
+    if isinstance(stmt, AssignsDeriv):
         n = len(stmt.asns)
+        step = f"sp {n} 0" if side == 1 else f"sp 0 {n}"
         if stmt.before:
-            return f"sp {n} {n}.\n{p}"
-        else:
-            return f"wp {n} {n}.\n{p}"
-    elif isinstance(stmt,ReturnDeriv):
-        return "(* TODO return statments *)"
-    elif isinstance(stmt,IfDeriv):
-        l = _prove_block(top_goal, stmt.ld)
-        r = _prove_block(top_goal, stmt.rd)
-        if isinstance(stmt.then, SkipDeriv):
-            t = "(* elided skip for an empty tail for if rule  *)"
-        else: 
-            t = _prove_statement(top_goal, stmt.then)
-        return f"if. (* if sync condition *) progress.\n(* if left *)\n{l}\n{t}\n(* if right *)\n{r}\n{t}"
-    elif isinstance(stmt,WhileDeriv):
-        b = _prove_block(top_goal, stmt.bd)
-        p = _prove_statement(top_goal, stmt.prior)
-        # if isinstance(stmt.prior, SkipDeriv):
-        #     p = "(* elided skip for an empty prior for while rule *)"
-        # else: 
-        #     p = _prove_statement(top_goal, stmt.prior)
-        return f"while ({top_goal}).\n(* while inv. holds *)\n{b}\n(* while prefix *)\n{p}"
-    elif isinstance(stmt,ProcCallDeriv):
-        p = _prove_statement(top_goal, stmt.tail)
-        return f"(* TODO procedure calls *)\n{p}"
-    elif isinstance(stmt,SkipDeriv):
-        return "skip; progress."
-    elif isinstance(stmt,OrderDeriv):
-        f = _prove_statement(top_goal, stmt.first)
-        s = _prove_statement(top_goal, stmt.second)
-        return f"seq 1 1 : ({top_goal}).\n(* seq first half *)\n{f}\n(* seq second half *)\n{s}"
-    else:
-        return ""
+            return step + "; " + _one_side(stmt.tail, side, rest)
+        return _one_side(stmt.tail, side, step + "; " + rest)
 
+    if isinstance(stmt, IfDeriv):
+        tail = _one_side(stmt.then, side, rest)
+        return _cases(
+            f"if{{{side}}}",
+            _one_side(stmt.ld.statements, side, tail),
+            _one_side(stmt.rd.statements, side, tail),
+        )
+
+    if isinstance(stmt, OrderDeriv):
+        tail = _one_side(stmt.second, side, rest)
+        return _one_side(stmt.first, side, tail)
+
+    if isinstance(stmt, WhileDeriv):
+        raise ProofGenerationError(
+            "a loop inside a private conditional needs a one-sided termination proof"
+        )
+
+    if isinstance(stmt, ProcCallDeriv):
+        raise ProofGenerationError(
+            "a call inside a private conditional needs a one-sided call proof"
+        )
+
+    if isinstance(stmt, ReturnDeriv):
+        raise ProofGenerationError("early return inside a private conditional")
+
+    assert_never(stmt)
+
+def _length(stmt: StatementDeriv) -> int:
+    """Count top-level EasyCrypt instructions at this point in the proof."""
+    if isinstance(stmt, AssignsDeriv):
+        return len(stmt.asns) + _length(stmt.tail)
+    if isinstance(stmt, IfDeriv):
+        return 1 + _length(stmt.then)
+    if isinstance(stmt, WhileDeriv):
+        return _length(stmt.prior) + 1
+    if isinstance(stmt, ProcCallDeriv):
+        return 1 + _length(stmt.tail)
+    if isinstance(stmt, OrderDeriv):
+        return _length(stmt.first) + _length(stmt.second)
+    return 0
+
+
+def _written(stmt: StatementDeriv) -> set[str]:
+    """Names assigned on every path through this statement."""
+    if isinstance(stmt, AssignsDeriv):
+        return {v.n for v, _ in stmt.asns} | _written(stmt.tail)
+    if isinstance(stmt, IfDeriv):
+        both_arms = _written(stmt.ld.statements) & _written(stmt.rd.statements)
+        return both_arms | _written(stmt.then)
+    if isinstance(stmt, WhileDeriv):
+        return _written(stmt.prior)
+    if isinstance(stmt, OrderDeriv):
+        return _written(stmt.first) | _written(stmt.second)
+    if isinstance(stmt, ProcCallDeriv):
+        return _written(stmt.tail)
+    return set()
+
+
+def _after(known: list[str], public_locals: list[str], written: set[str]) -> list[str]:
+    return known + [n for n in public_locals if n in written and n not in known]
+
+def _prove_statement(
+    known: list[str],
+    public_locals: list[str],
+    stmt: StatementDeriv,
+) -> str:
+    if isinstance(stmt, SkipDeriv):
+        return "skip; progress"
+
+    if isinstance(stmt, AssignsDeriv):
+        n = len(stmt.asns)
+        step = "sp" if stmt.before else "wp"
+        if stmt.before:
+            known = _after(known, public_locals, {v.n for v, _ in stmt.asns})
+        tail = _prove_statement(known, public_locals, stmt.tail)
+        return f"{step} {n} {n};\n{tail}"
+
+    if isinstance(stmt, IfDeriv):
+        yes = stmt.ld.statements
+        no = stmt.rd.statements
+
+        if deriv_label(stmt.cd).public:
+            branches = _cases(
+                "if",
+                "progress",
+                _prove_statement(known, public_locals, yes),
+                _prove_statement(known, public_locals, no),
+            )
+        else:
+            paths = []
+            for left in (yes, no):
+                for right in (yes, no):
+                    right_proof = _one_side(right, 2, "skip; progress")
+                    paths.append(_one_side(left, 1, right_proof))
+            branches = _cases("if{1}; if{2}", *paths)
+
+        if isinstance(stmt.then, SkipDeriv):
+            return branches
+
+        joined = _after(known, public_locals, _written(yes) & _written(no))
+        return _cases(
+            f"seq 1 1 : ({_match(joined)})",
+            branches,
+            _prove_statement(joined, public_locals, stmt.then),
+        )
+
+    if isinstance(stmt, WhileDeriv):
+        at_loop = _after(known, public_locals, _written(stmt.prior))
+        return _cases(
+            f"while ({_match(at_loop)})",
+            _prove_statement(at_loop, public_locals, stmt.bd.statements),
+            _prove_statement(known, public_locals, stmt.prior),
+        )
+
+    if isinstance(stmt, OrderDeriv):
+        n = _length(stmt.first)
+        joined = _after(known, public_locals, _written(stmt.first))
+        return _cases(
+            f"seq {n} {n} : ({_match(joined)})",
+            _prove_statement(known, public_locals, stmt.first),
+            _prove_statement(joined, public_locals, stmt.second),
+        )
+
+    if isinstance(stmt, ProcCallDeriv):
+        return "(* TODO procedure calls *)\n" + _prove_statement(
+            known, public_locals, stmt.tail
+        )
+
+    if isinstance(stmt, ReturnDeriv):
+        raise ProofGenerationError("unsupported return derivation")
+
+    assert_never(stmt)
 

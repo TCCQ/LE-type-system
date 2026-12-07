@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Optional, Any
+from Ast import Expr
 
 @dataclass
 class PrimType:
@@ -116,6 +117,7 @@ class ProcedureDeriv:
     rt: Deriv
     rt_label: ClearenceLabel
     body: BlockDeriv
+    final_result: Expr[OutputType] | None = None
 
 @dataclass
 class ModuleDeriv:

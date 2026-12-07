@@ -87,17 +87,17 @@ def _checked_label(l: CheckedLabel) -> ClearenceLabel:
     return _join(_checked_label(l.pcl), _checked_label(l.l))
 
 
-def _deriv_label(d: Deriv) -> ClearenceLabel:
+def deriv_label(d: Deriv) -> ClearenceLabel:
     if isinstance(d, LiteralDeriv):
         return _PUBLIC
     if isinstance(d, VarDeriv):
         return _checked_label(d.l)
-    left = _deriv_label(d.left) if d.left is not None else _PUBLIC
-    return _join(left, _deriv_label(d.right))
+    left = deriv_label(d.left) if d.left is not None else _PUBLIC
+    return _join(left, deriv_label(d.right))
 
 
 def _expr_label(e: Expr[OutputType]) -> ClearenceLabel:
-    return _deriv_label(_expr(e))
+    return deriv_label(_expr(e))
 
 
 def _check_assignable(
@@ -127,12 +127,23 @@ _COMP = {"<", "<=", ">", ">=", "=", "<>"}
 _LOGIC = {"&&", "||"}
 
 
-def _opt_type(op: str, l: PrimType | None, r: PrimType | None) -> PrimType | None:
-    if op in _ARITH:
-        return PrimType("int")
-    if op in _COMP or op in _LOGIC or op == "!":
+def _opt_type(op: str, l: PrimType | None, r: PrimType | None) -> PrimType:
+    if op in {"=", "<>"}:
+        if l is None or r is None or l != r:
+            raise TypeMismatchError(f"'{op}' requires operands of the same type")
         return PrimType("bool")
-    return r or l
+
+    if op in _ARITH or op in _COMP:
+        operand = PrimType("int")
+    elif op in _LOGIC or op == "!":
+        operand = PrimType("bool")
+    else:
+        raise TypeMismatchError(f"unknown operator '{op}'")
+
+    if r != operand or (l is not None and l != operand):
+        raise TypeMismatchError(f"'{op}' requires {operand.pt} operands")
+
+    return PrimType("int") if op in _ARITH else PrimType("bool")
 
 
 def check_literal(e: Literal[InputType]) -> Literal[OutputType]:
@@ -171,6 +182,8 @@ def check_expr(e: Expr[InputType], env: Env, pc: ClearenceLabel) -> Expr[OutputT
     if isinstance(e, Literal):
         return check_literal(e)
     if isinstance(e, Var):
+        if e.name not in env:
+            raise TypecheckError(f"undeclared variable '{e.name}'")
         return check_var(e, env, pc)
     return check_opt(e, env, pc)
 
@@ -232,11 +245,19 @@ def check_call(
 
 
 def check_return(
-    s: Return[InputType], env: Env, pc: ClearenceLabel
-) -> tuple[Return[OutputType], StatementDeriv]:
-    # TODO: returns are ignored for now
+    s: Return[InputType], env: Env, pc: ClearenceLabel, expected: NominalType
+) -> tuple[Return[OutputType], ReturnDeriv]:
     val = check_expr(s.val, env, pc)
-    return Return(t=CheckedType(t=None, d=SkipDeriv()), val=val), SkipDeriv()
+
+    if val.t.t != expected.t:
+        actual = val.t.t.pt if val.t.t is not None else "unknown"
+        raise TypeMismatchError(f"return: expected {expected.t.pt}, got {actual}")
+
+    if expected.label.public and not _join(pc, _expr_label(val)).public:
+        raise ClearanceError("private value cannot flow to a public return")
+
+    d = ReturnDeriv(_expr(val))
+    return Return(t=CheckedType(t=None, d=d), val=val), d
 
 
 def check_statement(
@@ -250,7 +271,7 @@ def check_statement(
         return check_while(s, env, procs, pc)
     if isinstance(s, ProcCall):
         return check_call(s, env, procs, pc)
-    return check_return(s, env, pc)
+    raise TypecheckError("return must be the final statement of the procedure body")
 
 
 def _asns(d: StatementDeriv) -> list[tuple[VarDeriv, Deriv]]:
@@ -354,17 +375,17 @@ def check_statements(
         outs.append(out)
         ds.append(d)
 
-    keep = [i for i, s in enumerate(stmts) if not isinstance(s, Return)]
-    chain, nodes = _compose([stmts[i] for i in keep], [ds[i] for i in keep])
-    mapped: list[StatementDeriv] = [SkipDeriv() for _ in stmts]
-    for j, i in enumerate(keep):
-        mapped[i] = nodes[j]
-    outs = [replace(s, t=CheckedType(t=None, d=mapped[i])) for i, s in enumerate(outs)]
+    chain, nodes = _compose(stmts, ds)
+    outs = [
+        replace(s, t=CheckedType(t=None, d=d))
+        for s, d in zip(outs, nodes, strict=True)
+    ]
     return outs, chain
 
 
 def check_block(
-    b: Block[InputType], env: Env, procs: ProcEnv, pc: ClearenceLabel
+    b: Block[InputType], env: Env, procs: ProcEnv, pc: ClearenceLabel,
+    result: NominalType | None = None,
 ) -> Block[OutputType]:
     local = dict(env)
     defs: list[Var[OutputType]] = []
@@ -378,9 +399,19 @@ def check_block(
         defs.append(out)
         ds.append(d)
         local[v.name] = d
-    stmts, chain = check_statements(b.statements, local, procs, pc)
-    # TODO: returns
-    bd = BlockDeriv(rt=None, localDefs=ds, statements=chain)
+    last = b.statements[-1] if result is not None and b.statements else None
+    prefix = b.statements[:-1] if isinstance(last, Return) else b.statements
+    stmts, chain = check_statements(prefix, local, procs, pc)
+
+    ret: ReturnDeriv | None = None
+    if result is not None:
+        if isinstance(last, Return):
+            checked, ret = check_return(last, local, pc, result)
+            stmts.append(checked)
+        elif result.t.pt != "unit":
+            raise TypecheckError(f"missing final return for result type {result.t.pt}")
+
+    bd = BlockDeriv(rt=ret, localDefs=ds, statements=chain)
     return Block(t=CheckedType(t=None, d=bd), localDefs=defs, statements=stmts)
 
 
@@ -407,10 +438,15 @@ def check_proc(
                 f"procedure '{p.name.name}': local variable '{v.name}' "
                 "duplicates an argument"
             )
-    body = check_block(p.body, local, procs, _PUBLIC)
+    if not isinstance(p.rt, NominalType):
+        raise TypecheckError(f"procedure '{p.name.name}' needs a declared result type")
+
     t, rl = _nom(p.rt)
+    body = check_block(p.body, local, procs, _PUBLIC, result=p.rt)
+    last = body.statements[-1] if body.statements else None
     pd = ProcedureDeriv(
-        name=p.name.name, args=ads, rt=LiteralDeriv(t or _UNKNOWN), rt_label=rl, body=_block(body)
+        name=p.name.name, args=ads, rt=LiteralDeriv(t or _UNKNOWN), rt_label=rl, body=_block(body), final_result=last.val if isinstance(last, Return) else None,
+
     )
     return Procedure(
         t=CheckedType(t=None, d=pd),

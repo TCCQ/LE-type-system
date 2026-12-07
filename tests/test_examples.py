@@ -3,6 +3,8 @@ from __future__ import annotations
 import pathlib
 import sys
 from collections.abc import Iterator
+from Typecheck import TypecheckError
+from Types import ReturnDeriv
 
 import pytest
 
@@ -78,13 +80,12 @@ module M = {
             i <- i + 1;
         }
 
-        if (acc > 100) {
-            return acc;
-        } elif (acc > 50) {
-            return acc * 2;
-        } else {
-            return 0;
+        if (acc <= 50) {
+            acc <- 0;
+        } elif (acc <= 100) {
+            acc <- acc * 2;
         }
+        return acc;
     }
 
     proc helper(x : int) : int = {
@@ -94,8 +95,10 @@ module M = {
     }
 
     proc go() : int = {
-        result <@ helper(5);
-        return result;
+        var out : int;
+        out <@ helper(5);
+        result <- out;
+        return out;
     }
 }
 """
@@ -344,18 +347,17 @@ def test_good_full_compute_statement_layout():
     [mod] = _parse_single(GOOD_FULL)
     compute = next(p for p in mod.procs if p.name.name == "compute")
 
-    # source: acc<-0; i<-0; while(...); if(...)
     kinds = [type(s).__name__ for s in compute.body.statements]
-    assert kinds == ["Assign", "Assign", "While", "If"]
+    assert kinds == ["Assign", "Assign", "While", "If", "Return"]
     assert [d.name for d in compute.body.localDefs] == ["acc", "i"]
 
 
 def test_good_full_elif_is_desugared_into_nested_if():
-    """`elif` in the source becomes a nested `If` in the outer `If`'s fArm."""
+    """The source elif becomes a nested If in the outer If's false arm."""
     [mod] = _parse_single(GOOD_FULL)
     compute = next(p for p in mod.procs if p.name.name == "compute")
-    outer_if = compute.body.statements[-1]
 
+    outer_if = compute.body.statements[-2]
     assert isinstance(outer_if, If)
     assert isinstance(outer_if.fArm, Block)
     assert len(outer_if.fArm.statements) == 1
@@ -367,24 +369,27 @@ def test_good_full_helper_and_go():
     helper = next(p for p in mod.procs if p.name.name == "helper")
     go = next(p for p in mod.procs if p.name.name == "go")
 
-    # helper: var tmp; tmp<-x-1; return tmp;
     assert [d.name for d in helper.body.localDefs] == ["tmp"]
     assert [type(s).__name__ for s in helper.body.statements] == ["Assign", "Return"]
 
-    # go: result <@ helper(5); return result;
-    assert go.body.localDefs == []
-    assert [type(s).__name__ for s in go.body.statements] == ["ProcCall", "Return"]
+    assert [d.name for d in go.body.localDefs] == ["out"]
+    call, store, ret = go.body.statements
 
-    call, ret = go.body.statements
     assert isinstance(call, ProcCall)
-    assert call.dst.name == "result"
+    assert call.dst.name == "out"
     assert call.func.name == "helper"
     assert len(call.args) == 1
     assert isinstance(call.args[0], Literal)
     assert call.args[0].value == 5
 
+    assert isinstance(store, Assign)
+    assert store.left.name == "result"
+    assert isinstance(store.right, Var)
+    assert store.right.name == "out"
+
     assert isinstance(ret, Return)
-    assert isinstance(ret.val, Var) and ret.val.name == "result"
+    assert isinstance(ret.val, Var)
+    assert ret.val.name == "out"
 
 
 # ---------------------------------------------------------------------------
@@ -461,7 +466,7 @@ module N = {
     assert "if (c < b /\\ c <= a \\/ !(b = c)) {" in rendered
 
 
-def test_ec_printer_marks_unsupported_early_return():
+def test_typechecker_rejects_nested_return():
     parsed = parse("""
 module M = {
     proc f() : int = {
@@ -472,10 +477,9 @@ module M = {
     }
 }
 """)
-    rendered = print_output_ec(check_program(parsed))
 
-    assert "TODO: EasyCrypt only allows a single return" in rendered
-    assert rendered.endswith("return 0;\n    }\n}.")
+    with pytest.raises(TypecheckError, match="final statement"):
+        check_program(parsed)
 
 
 def test_assignment_before_if_uses_before_true_with_empty_if_tail():
@@ -716,6 +720,16 @@ module M = {
             UnknownTypeError,
             id="unknown_type",
         ),
+        pytest.param(
+            COUNTEREXAMPLE_MISSING_RETURN,
+            TypecheckError,
+            id="missing_return",
+        ),
+        pytest.param(
+            COUNTEREXAMPLE_WRONG_RETURN_TYPE,
+            TypeMismatchError,
+            id="wrong_return_type",
+        ),
     ],
 )
 def test_counterexample_sources_are_rejected_by_typechecker(source, error):
@@ -727,11 +741,9 @@ TYPECHECK_OK_SOURCES = [
     ("good_full", GOOD_FULL),
     ("assign_then_if", COUNTEREXAMPLE_ASSIGN_THEN_IF),
     ("if_then_assign", COUNTEREXAMPLE_IF_THEN_ASSIGN),
-    ("missing_return", COUNTEREXAMPLE_MISSING_RETURN),
     ("no_public_vars", COUNTEREXAMPLE_NO_PUBLIC_VARS),
     ("proc_call", COUNTEREXAMPLE_PROC_CALL),
     ("while_assign_if", COUNTEREXAMPLE_WHILE_ASSIGN_IF),
-    ("wrong_return_type", COUNTEREXAMPLE_WRONG_RETURN_TYPE),
 ]
 
 
@@ -755,12 +767,14 @@ def test_typecheck_allows_public_to_private_assignment():
 module M = {
     var secret : int :: private;
     var pub : int :: public;
-    proc f() : int = {
+
+    proc f() : int :: private = {
         secret <- pub;
         return secret;
     }
 }
 """)
+
     check_program(parsed)
 
 
@@ -955,22 +969,30 @@ module M = {
 def test_typecheck_preserves_arg_and_local_labels():
     parsed = parse("""
 module M = {
-    proc f(x : int :: private) : int = {
+    proc f(x : int :: private) : int :: private = {
         var tmp : int :: private;
         tmp <- x;
         return tmp;
     }
 }
 """)
+
     [mod] = check_program(parsed)
     [proc] = mod.procs
+
     pd = proc.t.d
     assert isinstance(pd, ProcedureDeriv)
-    assert isinstance(pd.args[0].l, ClearenceLabel)
-    assert pd.args[0].l.public is False
+
+    arg_label = pd.args[0].l
+    assert isinstance(arg_label, ClearenceLabel)
+    assert arg_label.public is False
+
     bd = pd.body
     assert isinstance(bd, BlockDeriv)
-    assert bd.localDefs[0].l.public is False
+
+    local_label = bd.localDefs[0].l
+    assert isinstance(local_label, ClearenceLabel)
+    assert local_label.public is False
 
 # ---------------------------------------------------------------------------
 # proof-goal construction (prove_proc)
@@ -984,6 +1006,40 @@ def _proof_for(source: str, module_publics: list[str]) -> str:
     return prove_proc(f"{mod.name.name}.{proc.name.name}",
                       module_publics, pd)
 
+@pytest.mark.parametrize("body, error", [
+    ("return 1; x <- 2;", TypecheckError),
+    ("return 1; return 2;", TypecheckError),
+    ("while (true) { return 1; } return 2;", TypecheckError),
+    ("if (true) { } elif (true) { return 1; } return 2;", TypecheckError),
+    ("if (true) { } else { return 1; } return 2;", TypecheckError),
+    ("return secret + 1;", ClearanceError),
+    ("return true;", TypeMismatchError),
+    ("return true + 1;", TypeMismatchError),
+    ("return missing + 1;", TypecheckError),
+])
+def test_invalid_return(body, error):
+    src = "module M = { var secret : int :: private; proc f() : int = { var x : int; "
+    with pytest.raises(error):
+        check_program(parse(src + body + " } }"))
+
+
+def test_return_derivation_and_public_result_goal():
+    src = "module M = { proc f() : int = { var x : int; x <- 3; return x + 1; } }"
+    [mod] = check_program(parse(src))
+    [proc] = mod.procs
+    ret = proc.body.statements[-1]
+
+    assert isinstance(ret, Return)
+    assert isinstance(ret.t.d, ReturnDeriv)
+    assert isinstance(proc.t.d, ProcedureDeriv)
+    assert proc.t.d.body.rt is ret.t.d
+    assert proc.t.d.final_result is ret.val
+
+    proof = _proof_for(src, [])
+    assert "true ==> ={res}" in proof
+    assert "seq 1 1" in proof
+    assert "x{1} + 1" in proof and "x{2} + 1" in proof
+    assert "return x + 1;" in print_output_ec([mod])
 
 def test_prove_proc_no_args_no_return_uses_module_publics_only():
     proof = _proof_for("""
@@ -999,17 +1055,40 @@ module M = {
     assert "res" not in proof.split("proof.")[0]
 
 
-def test_prove_proc_public_arg_added_to_pre_only():
+def test_public_arg_equality_at_entry_and_body_exit():
     proof = _proof_for("""
 module M = {
     var y : int :: public;
     proc f(a : int :: public) : unit = {
+        a <- a + 1;
         y <- a;
     }
 }
 """, ["M.y"])
     assert "={a, M.y} ==> ={M.y}" in proof
+    assert "seq 2 2 : (={a, M.y})" in proof
 
+def test_private_if_emits_all_four_arm_pairs() -> None:
+    proof = _proof_for("""
+module M = {
+    var h : int :: private;
+
+    proc f(a : int, s : bool :: private) : unit = {
+        if (s && a < 5) {
+            h <- 1;
+        } else {
+            h <- 2;
+            h <- h + 1;
+        }
+        a <- a + 1;
+    }
+}
+""", [])
+
+    assert "if{1}; if{2}" in proof
+    for left, right in [(1, 1), (1, 2), (2, 1), (2, 2)]:
+        assert f"sp {left} 0; sp 0 {right}; skip" in proof
+    assert proof.rindex("sp 1 1") > proof.rindex("sp 0 2")
 
 def test_prove_proc_private_arg_excluded_from_pre():
     proof = _proof_for("""
