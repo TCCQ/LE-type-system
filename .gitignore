@@ -15,3 +15,10 @@ slides/slides.out
 slides/slides.run.xml
 slides/slides.snm
 slides/slides.toc
+
+report/report.aux
+report/report.bbl
+report/report.bcf
+report/report.blg
+report/report.log
+report/report.run.xml

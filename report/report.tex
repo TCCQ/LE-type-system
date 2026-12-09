@@ -1,0 +1,121 @@
+\documentclass{article}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+\usepackage{multicol}
+\usepackage{listings}
+\usepackage{mathtools}
+\usepackage{ebproof}
+\usepackage{geometry}
+
+\geometry{margin=1.5in}
+
+\usepackage[backend=biber,style=authortitle]{biblatex}
+\addbibresource{references.bib}
+
+\newcommand{\todo}[1]{\textcolor{red}{#1}}
+\newcommand{\cl}{{:}}
+\newcommand{\vd}{\vdash}
+\newcommand{\si}{\Sigma}
+\newcommand{\secure}{\ \mathrm{secure}\ }
+\newcommand{\pskip}{\ \texttt{skip}\ }
+
+\title{Low Equivalence Via Types Report}
+\author{Thomas Ulmer, Ian Ayers}
+\date\today
+
+\begin{document}
+
+\section{Introduction}
+
+\todo{set the stage, define low eq, talk about the basic language constructs}
+
+
+\subsection{Termination}
+
+Since the goal of the project is to produce EasyCrypt proofs of the low equivalence of each procedure in the source, we are restricted by the design choices of EasyCrypt. The primary place this is relevant is with respect to termination. EasyCrypt does not require programs to be terminating, but does treat a non-terminating program is being observationally distinct from any possible terminating program at every observable variable. Thus if we want to prove that two programs (or the same program twice) have the same values at all low clearance variables for all inputs with equal low variables, then we must also show that they terminate on exactly the same set of low inputs. 
+
+\section{Typing Rules}
+
+In addition to traditional type checking, we check source programs for adherence to the following typing judgments. Let $\si$ be the context of security labels associated with each variable. Let $\si(pc)$ be the label associated with the program counter, which is disjoint from the set of labels of all variables in $\si$. The typing rules presented here are taken largely from \cite{termination}.
+
+\subsubsection{Assignment}
+
+In prose, the rule enforces both that one cannot directly assign from greater clearance to lesser, and that no covert flow can happen via control flow by taking the meet of the source label and the program counter, which serves as a guard representing the control flow information required to reach the current assignment.
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{\si \vd e \cl l}
+  \hypo{l' = \si(pc) \sqcup l}
+  \hypo{l' \subseteq \si(x)}
+  \infer3[Assignment]{\si \vd x \coloneq e \secure}
+\end{prooftree}
+\end{displaymath}
+
+\subsubsection{Sequential Composition}
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{\si \vd a \secure}
+  \hypo{\si \vd b \secure}
+  \infer2[Composition]{\si \vd a ; b \secure}
+\end{prooftree}
+\end{displaymath}
+
+\todo{something to say?}
+
+\subsubsection{Skip}
+
+Unsurprisingly taking no action is secure regardless of context:
+
+\begin{displaymath}
+\begin{prooftree}
+  \infer0[Skip]{\si \vd \pskip \secure}
+\end{prooftree}
+\end{displaymath}
+
+\subsubsection{Conditional Control Flow}
+
+Our rule must capture the basic compositional requirements that both arms and the condition of an conditional expression are secure for the entirety to be secure, but also set up the other half of the $pc$ machinery to prevent covert flows from the condition which may be private to public variables via assignments in each arm.
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{\si \vd P \cl l}
+  \hypo{l' = \si(pc)\sqcup l}
+  \hypo{\si' = \si[pc \to l']}
+  \hypo{\si' \vd a \secure}
+  \hypo{\si' \vd b \secure}
+  \infer5[If]{\si \vd \ \texttt{if}\ P\ \texttt{then}\ a\ \texttt{else}\ b \secure}
+\end{prooftree}
+\end{displaymath}
+
+\subsubsection{While Loops}
+
+As stated above we must require that our programs have termination behavior decidable from only the variables with low clearance. We achieve this by simply restricting the looping condition to be low, and also that the program counter be low. That way the termination of the loop when encountered is synchronous with respect to the low variables, and the control flow necessary to reach a potentially diverging while loop is also synchronous.
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{\si \vd P \cl \bot}
+  \hypo{\si(pc) = \bot}
+  \hypo{\si \vd a \secure}
+  \infer3[While]{\si \vd \ \texttt{while}\ P\ \texttt{then}\ a \secure}
+\end{prooftree}
+\end{displaymath}
+
+\subsubsection{Procedure Calls}
+
+As with while loops, we must restrict when subroutines may be invoked, as they may alter the termination behavior of a program, for instance if the procedure being called diverges for all inputs, we cannot allow it to be called inside of a high clearance conditional branch. Thankfully this is as simple as requiring $pc$ be low.
+
+\todo{What exactly should the rule be?}
+
+\section{Implementation}
+
+Our implementation is written in Python, and functions by parsing the source code into an abstract syntax tree and producing a witness that the syntax tree conforms to the rules above. This witness value is structured as a tree following the typing derivation tree. If a witness can be constructed for each procedure in the source module, then the source module stripped of clearance labels can be emitted as a valid EasyCrypt module. Then for each procedure in the module a lemma asserting low equivalence with respect to the relevant variables can be emitted simply by pretty printing the witness tree value. This resulting module and lemmas can then be verified with EasyCrypt.
+
+To enable this approach and minimize the amount of EasyCrypt internal state that must be modeled in order to produce valid proofs in general, the derivation tree is structured in such a way that all of the structural requirements of the EasyCrypt proof are met by construction of the witness. \todo{be specific, while if ordering w/ seq etc}
+
+\section{Bibliography}
+\printbibliography
+
+\end{document}
