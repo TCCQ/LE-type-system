@@ -46,7 +46,8 @@ class _ResultPrinter(EcPrinter):
         return super().expression(e)
 
 def prove_proc(procName: str, module_publics: list[str],
-               tree: ProcedureDeriv) -> proof:
+               tree: ProcedureDeriv,
+               procs: dict[str, ProcedureDeriv] | None = None) -> proof:
     pre_parts = _public_names(tree.args) + list(module_publics)
 
     post_parts = list(module_publics)
@@ -74,7 +75,10 @@ def prove_proc(procName: str, module_publics: list[str],
         steps.append(f"seq {n} {n} : ({exit_goal}); last by skip => />.")
 
     public_locals = _public_names(tree.body.localDefs)
-    steps.append(_prove_statement(pre_parts, public_locals, tree.body.statements) + ".")
+    module = procName.rpartition(".")[0]
+    steps.append(
+        _prove_statement(pre_parts, public_locals, tree.body.statements, module, procs or {}, list(module_publics)) + "."
+    )
     body = "\n".join(steps)
 
     safeName = procName.replace(".", "_")
@@ -166,11 +170,33 @@ def _written(stmt: StatementDeriv) -> set[str]:
 def _after(known: list[str], public_locals: list[str], written: set[str]) -> list[str]:
     return known + [n for n in public_locals if n in written and n not in known]
 
+def _call_goal(
+    module_publics: list[str],
+    stmt: ProcCallDeriv,
+    procs: dict[str, ProcedureDeriv],
+) -> str:
+    callee = procs.get(stmt.func.n)
+    if callee is None:
+        goal = _match(module_publics)
+        return f"{goal} ==> {goal}"
+    pre = _public_names(callee.args) + list(module_publics)
+    post = list(module_publics)
+    rt_prim = callee.rt.t if isinstance(callee.rt, LiteralDeriv) else None
+    if rt_prim is not None and rt_prim.pt != "unit" and callee.rt_label.public:
+        post = ["res"] + post
+    return f"{_match(pre)} ==> {_match(post)}"
+
+
 def _prove_statement(
     known: list[str],
     public_locals: list[str],
     stmt: StatementDeriv,
+    module: str = "",
+    procs: dict[str, ProcedureDeriv] | None = None,
+    module_publics: list[str] | None = None,
 ) -> str:
+    procs = {} if procs is None else procs
+    publics = known if module_publics is None else module_publics
     if isinstance(stmt, SkipDeriv):
         return "skip; progress"
 
@@ -179,7 +205,7 @@ def _prove_statement(
         step = "sp" if stmt.before else "wp"
         if stmt.before:
             known = _after(known, public_locals, {v.n for v, _ in stmt.asns})
-        tail = _prove_statement(known, public_locals, stmt.tail)
+        tail = _prove_statement(known, public_locals, stmt.tail, module, procs, module_publics)
         return f"{step} {n} {n};\n{tail}"
 
     if isinstance(stmt, IfDeriv):
@@ -190,8 +216,8 @@ def _prove_statement(
             branches = _cases(
                 "if",
                 "progress",
-                _prove_statement(known, public_locals, yes),
-                _prove_statement(known, public_locals, no),
+                _prove_statement(known, public_locals, yes, module, procs, module_publics),
+                _prove_statement(known, public_locals, no, module, procs, module_publics),
             )
         else:
             paths = []
@@ -208,15 +234,15 @@ def _prove_statement(
         return _cases(
             f"seq 1 1 : ({_match(joined)})",
             branches,
-            _prove_statement(joined, public_locals, stmt.then),
+            _prove_statement(joined, public_locals, stmt.then, module, procs, module_publics),
         )
 
     if isinstance(stmt, WhileDeriv):
         at_loop = _after(known, public_locals, _written(stmt.prior))
         return _cases(
             f"while ({_match(at_loop)})",
-            _prove_statement(at_loop, public_locals, stmt.bd.statements),
-            _prove_statement(known, public_locals, stmt.prior),
+            _prove_statement(at_loop, public_locals, stmt.bd.statements, module, procs, module_publics),
+            _prove_statement(known, public_locals, stmt.prior, module, procs, module_publics),
         )
 
     if isinstance(stmt, OrderDeriv):
@@ -224,14 +250,16 @@ def _prove_statement(
         joined = _after(known, public_locals, _written(stmt.first))
         return _cases(
             f"seq {n} {n} : ({_match(joined)})",
-            _prove_statement(known, public_locals, stmt.first),
-            _prove_statement(joined, public_locals, stmt.second),
+            _prove_statement(known, public_locals, stmt.first, module, procs, module_publics),
+            _prove_statement(joined, public_locals, stmt.second, module, procs, module_publics),
         )
 
     if isinstance(stmt, ProcCallDeriv):
-        return "(* TODO procedure calls *)\n" + _prove_statement(
-            known, public_locals, stmt.tail
-        )
+        callee = f"{module}.{stmt.func.n}" if module else stmt.func.n
+        lemma = callee.replace(".", "_") + "_LE"
+        goal = _call_goal(publics, stmt, procs)
+        tail = _prove_statement(known, public_locals, stmt.tail, module, procs, module_publics)
+        return _cases(f"call (_: {goal})", f"by apply {lemma}", tail)
 
     if isinstance(stmt, ReturnDeriv):
         raise ProofGenerationError("unsupported return derivation")

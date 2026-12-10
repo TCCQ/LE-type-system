@@ -1167,3 +1167,65 @@ module M = {
 }
 """, [])
     assert "true ==> true" in proof
+
+
+def test_proc_call_mixed_args_public_return():
+    [mod] = check_program(parse("""
+module M = {
+    var y : int :: public;
+    proc g(a : int :: public, b : int :: private) : int :: public = {
+        return a + y;
+    }
+    proc f(x : int :: public) : unit = {
+        var r : int :: public;
+        r <@ g(x, 0);
+        y <- r;
+    }
+}
+"""))
+    procs = {p.name.name: p.t.d for p in mod.procs}
+    proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
+    assert "={x, M.y} ==> ={M.y}" in proof
+    assert "call (_: ={a, M.y} ==> ={res, M.y}); [" in proof
+    assert "by apply M_g_LE" in proof
+
+
+def test_proc_call_mixed_args_private_return():
+    [mod] = check_program(parse("""
+module M = {
+    var y : int :: public;
+    var s : int :: private;
+    proc g(a : int :: public, b : int :: private) : int :: private = {
+        return a;
+    }
+    proc f(x : int :: public) : unit = {
+        s <@ g(x, 0);
+    }
+}
+"""))
+    procs = {p.name.name: p.t.d for p in mod.procs}
+    proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
+    assert "={x, M.y} ==> ={M.y}" in proof
+    assert "call (_: ={a, M.y} ==> ={M.y}); [" in proof
+    assert "by apply M_g_LE" in proof
+
+
+def test_proc_call_public_return_value_in_goal():
+    [mod] = check_program(parse("""
+module M = {
+    var y : int :: public;
+    proc g(a : int :: public) : int :: public = {
+        return a;
+    }
+    proc f() : int :: public = {
+        var r : int :: public;
+        r <@ g(y);
+        return r;
+    }
+}
+"""))
+    procs = {p.name.name: p.t.d for p in mod.procs}
+    proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
+    assert "={M.y} ==> ={res, M.y}" in proof
+    assert "call (_: ={a, M.y} ==> ={res, M.y}); [" in proof
+    assert "by apply M_g_LE" in proof
