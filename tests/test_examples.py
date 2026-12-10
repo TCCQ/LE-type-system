@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+import subprocess
 import sys
 from collections.abc import Iterator
 from Typecheck import TypecheckError
@@ -1026,6 +1027,31 @@ def _proof_for(source: str, module_publics: list[str]) -> str:
     return prove_proc(f"{mod.name.name}.{proc.name.name}",
                       module_publics, pd)
 
+
+def _run_cli(source: str, tmp_path: pathlib.Path) -> pathlib.Path:
+    src = tmp_path / "input.le"
+    src.write_text(source)
+    proc = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "__main__.py"), str(src)],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = pathlib.Path(proc.stdout.strip().splitlines()[-1])
+    assert out.exists()
+    return out
+
+
+def _easycrypt_compile(out: pathlib.Path) -> None:
+    proc = subprocess.run(
+        ["easycrypt", "compile", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stdout + proc.stderr)
+
 @pytest.mark.parametrize("body, error", [
     ("return 1; x <- 2;", TypecheckError),
     ("return 1; return 2;", TypecheckError),
@@ -1057,8 +1083,6 @@ def test_return_derivation_and_public_result_goal():
 
     proof = _proof_for(src, [])
     assert "true ==> ={res}" in proof
-    assert "seq 1 1" in proof
-    assert "x{1} + 1" in proof and "x{2} + 1" in proof
     assert "return x + 1;" in print_output_ec([mod])
 
 def test_prove_proc_no_args_no_return_uses_module_publics_only():
@@ -1086,7 +1110,6 @@ module M = {
 }
 """, ["M.y"])
     assert "={a, M.y} ==> ={M.y}" in proof
-    assert "seq 2 2 : (={a, M.y})" in proof
 
 def test_private_if_emits_all_four_arm_pairs() -> None:
     proof = _proof_for("""
@@ -1107,7 +1130,7 @@ module M = {
 
     assert "if{1}; if{2}" in proof
     for left, right in [(1, 1), (1, 2), (2, 1), (2, 2)]:
-        assert f"sp {left} 0; sp 0 {right}; skip" in proof
+        assert f"sp {left} 0. sp 0 {right}. skip" in proof
     assert proof.rindex("sp 1 1") > proof.rindex("sp 0 2")
 
 def test_prove_proc_private_arg_excluded_from_pre():
@@ -1186,8 +1209,8 @@ module M = {
     procs = {p.name.name: p.t.d for p in mod.procs}
     proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
     assert "={x, M.y} ==> ={M.y}" in proof
-    assert "call (_: ={a, M.y} ==> ={res, M.y}); [" in proof
-    assert "by apply M_g_LE" in proof
+    assert "call (_: ={a, M.y} ==> ={res, M.y})." in proof
+    assert "by apply M_g_LE." in proof
 
 
 def test_proc_call_mixed_args_private_return():
@@ -1206,8 +1229,8 @@ module M = {
     procs = {p.name.name: p.t.d for p in mod.procs}
     proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
     assert "={x, M.y} ==> ={M.y}" in proof
-    assert "call (_: ={a, M.y} ==> ={M.y}); [" in proof
-    assert "by apply M_g_LE" in proof
+    assert "call (_: ={a, M.y} ==> ={M.y})." in proof
+    assert "by apply M_g_LE." in proof
 
 
 def test_proc_call_public_return_value_in_goal():
@@ -1227,5 +1250,125 @@ module M = {
     procs = {p.name.name: p.t.d for p in mod.procs}
     proof = prove_proc("M.f", ["M.y"], procs["f"], procs)
     assert "={M.y} ==> ={res, M.y}" in proof
-    assert "call (_: ={a, M.y} ==> ={res, M.y}); [" in proof
-    assert "by apply M_g_LE" in proof
+    assert "call (_: ={a, M.y} ==> ={res, M.y})." in proof
+    assert "by apply M_g_LE." in proof
+
+
+CLI_EASCRYPT_SOURCES = [
+    ("return_public_result", "module M = { proc f() : int = { var x : int; x <- 3; return x + 1; } }"),
+    ("no_args_no_return_uses_module_publics_only", """
+module M = {
+    var y : int :: public;
+    var x : int :: private;
+    proc f() : unit = {
+        x <- 0;
+    }
+}
+"""),
+    ("public_arg_equality_at_entry_and_body_exit", """
+module M = {
+    var y : int :: public;
+    proc f(a : int :: public) : unit = {
+        a <- a + 1;
+        y <- a;
+    }
+}
+"""),
+    ("private_if_emits_all_four_arm_pairs", """
+module M = {
+    var h : int :: private;
+
+    proc f(a : int, s : bool :: private) : unit = {
+        if (s && a < 5) {
+            h <- 1;
+        } else {
+            h <- 2;
+            h <- h + 1;
+        }
+        a <- a + 1;
+    }
+}
+"""),
+    ("private_arg_excluded_from_pre", """
+module M = {
+    var y : int :: public;
+    proc f(a : int :: private) : unit = {
+        y <- 0;
+    }
+}
+"""),
+    ("public_return_adds_res_to_post", """
+module M = {
+    var y : int :: public;
+    proc f() : int :: public = {
+        return y;
+    }
+}
+"""),
+    ("private_return_excluded_from_post", """
+module M = {
+    var y : int :: public;
+    proc f() : int :: private = {
+        return y;
+    }
+}
+"""),
+    ("unit_return_never_adds_res", """
+module M = {
+    var y : int :: public;
+    proc f() : unit :: public = {
+        y <- 0;
+    }
+}
+"""),
+    ("empty_publics_uses_true", """
+module M = {
+    proc f() : unit = {
+    }
+}
+"""),
+    ("proc_call_mixed_args_public_return", """
+module M = {
+    var y : int :: public;
+    proc g(a : int :: public, b : int :: private) : int :: public = {
+        return a + y;
+    }
+    proc f(x : int :: public) : unit = {
+        var r : int :: public;
+        r <@ g(x, 0);
+        y <- r;
+    }
+}
+"""),
+    ("proc_call_mixed_args_private_return", """
+module M = {
+    var y : int :: public;
+    var s : int :: private;
+    proc g(a : int :: public, b : int :: private) : int :: private = {
+        return a;
+    }
+    proc f(x : int :: public) : unit = {
+        s <@ g(x, 0);
+    }
+}
+"""),
+    ("proc_call_public_return_value_in_goal", """
+module M = {
+    var y : int :: public;
+    proc g(a : int :: public) : int :: public = {
+        return a;
+    }
+    proc f() : int :: public = {
+        var r : int :: public;
+        r <@ g(y);
+        return r;
+    }
+}
+"""),
+]
+
+
+@pytest.mark.parametrize("name,source", CLI_EASCRYPT_SOURCES)
+def test_cli_easycrypt_compiles_valid_proof(name: str, source: str, tmp_path: pathlib.Path):
+    out = _run_cli(source, tmp_path)
+    _easycrypt_compile(out)

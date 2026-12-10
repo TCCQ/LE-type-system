@@ -59,26 +59,10 @@ def prove_proc(procName: str, module_publics: list[str],
 
     steps = ["proc."]
 
-    if _public_names(tree.args) or "res" in post_parts:
-        exit_goal = _match(pre_parts)
-
-        if "res" in post_parts and tree.final_result is not None:
-            local_names = {v.n for v in tree.args + tree.body.localDefs}
-            module = procName.rpartition(".")[0]
-            left, right = (
-                _ResultPrinter(module, local_names, side).expression(tree.final_result)
-                for side in (1, 2)
-            )
-            exit_goal += f" /\\ (({left}) = ({right}))"
-
-        n = _length(tree.body.statements)
-        steps.append(f"seq {n} {n} : ({exit_goal}); last by skip => />.")
-
     public_locals = _public_names(tree.body.localDefs)
     module = procName.rpartition(".")[0]
-    steps.append(
-        _prove_statement(pre_parts, public_locals, tree.body.statements, module, procs or {}, list(module_publics)) + "."
-    )
+    tail = _prove_statement(pre_parts, public_locals, tree.body.statements, module, procs or {}, list(module_publics))
+    steps.append(tail)
     body = "\n".join(steps)
 
     safeName = procName.replace(".", "_")
@@ -89,8 +73,9 @@ proof.
 qed.
 """
 
-def _cases(tactic: str, *branches: str) -> str:
-    return tactic + "; [\n" + "\n| ".join(branches) + "\n]"
+def _dispatch(tactic: str, *branches: str) -> str:
+    """Emit goals in stack order, one after another."""
+    return "\n".join((tactic + ".",) + branches)
 
 
 def _one_side(
@@ -106,12 +91,12 @@ def _one_side(
         n = len(stmt.asns)
         step = f"sp {n} 0" if side == 1 else f"sp 0 {n}"
         if stmt.before:
-            return step + "; " + _one_side(stmt.tail, side, rest)
-        return _one_side(stmt.tail, side, step + "; " + rest)
+            return step + ". " + _one_side(stmt.tail, side, rest)
+        return _one_side(stmt.tail, side, step + ". " + rest)
 
     if isinstance(stmt, IfDeriv):
         tail = _one_side(stmt.then, side, rest)
-        return _cases(
+        return _dispatch(
             f"if{{{side}}}",
             _one_side(stmt.ld.statements, side, tail),
             _one_side(stmt.rd.statements, side, tail),
@@ -145,7 +130,7 @@ def _length(stmt: StatementDeriv) -> int:
     if isinstance(stmt, WhileDeriv):
         return _length(stmt.prior) + 1
     if isinstance(stmt, ProcCallDeriv):
-        return 1 + _length(stmt.tail)
+        return _length(stmt.prior) + 1
     if isinstance(stmt, OrderDeriv):
         return _length(stmt.first) + _length(stmt.second)
     return 0
@@ -163,7 +148,7 @@ def _written(stmt: StatementDeriv) -> set[str]:
     if isinstance(stmt, OrderDeriv):
         return _written(stmt.first) | _written(stmt.second)
     if isinstance(stmt, ProcCallDeriv):
-        return _written(stmt.tail)
+        return _written(stmt.prior) | {stmt.dst.n}
     return set()
 
 
@@ -198,7 +183,7 @@ def _prove_statement(
     procs = {} if procs is None else procs
     publics = known if module_publics is None else module_publics
     if isinstance(stmt, SkipDeriv):
-        return "skip; progress"
+        return "skip; progress."
 
     if isinstance(stmt, AssignsDeriv):
         n = len(stmt.asns)
@@ -206,14 +191,14 @@ def _prove_statement(
         if stmt.before:
             known = _after(known, public_locals, {v.n for v, _ in stmt.asns})
         tail = _prove_statement(known, public_locals, stmt.tail, module, procs, module_publics)
-        return f"{step} {n} {n};\n{tail}"
+        return f"{step} {n} {n}.\n{tail}"
 
     if isinstance(stmt, IfDeriv):
         yes = stmt.ld.statements
         no = stmt.rd.statements
 
         if deriv_label(stmt.cd).public:
-            branches = _cases(
+            branches = _dispatch(
                 "if",
                 "progress",
                 _prove_statement(known, public_locals, yes, module, procs, module_publics),
@@ -223,15 +208,15 @@ def _prove_statement(
             paths = []
             for left in (yes, no):
                 for right in (yes, no):
-                    right_proof = _one_side(right, 2, "skip; progress")
+                    right_proof = _one_side(right, 2, "skip; progress.")
                     paths.append(_one_side(left, 1, right_proof))
-            branches = _cases("if{1}; if{2}", *paths)
+            branches = "if{1}; if{2}.\n" + "\n".join(paths)
 
         if isinstance(stmt.then, SkipDeriv):
             return branches
 
         joined = _after(known, public_locals, _written(yes) & _written(no))
-        return _cases(
+        return _dispatch(
             f"seq 1 1 : ({_match(joined)})",
             branches,
             _prove_statement(joined, public_locals, stmt.then, module, procs, module_publics),
@@ -239,7 +224,14 @@ def _prove_statement(
 
     if isinstance(stmt, WhileDeriv):
         at_loop = _after(known, public_locals, _written(stmt.prior))
-        return _cases(
+        n = _length(stmt.prior)
+        if n == 0 and isinstance(stmt.prior, SkipDeriv) and _match(at_loop) == _match(known):
+            return _dispatch(
+                f"while ({_match(at_loop)})",
+                _prove_statement(at_loop, public_locals, stmt.bd.statements, module, procs, module_publics),
+                "skip; progress",
+            )
+        return _dispatch(
             f"while ({_match(at_loop)})",
             _prove_statement(at_loop, public_locals, stmt.bd.statements, module, procs, module_publics),
             _prove_statement(known, public_locals, stmt.prior, module, procs, module_publics),
@@ -248,7 +240,9 @@ def _prove_statement(
     if isinstance(stmt, OrderDeriv):
         n = _length(stmt.first)
         joined = _after(known, public_locals, _written(stmt.first))
-        return _cases(
+        if n == 0 and isinstance(stmt.first, SkipDeriv) and _match(joined) == _match(known):
+            return _prove_statement(known, public_locals, stmt.second, module, procs, module_publics)
+        return _dispatch(
             f"seq {n} {n} : ({_match(joined)})",
             _prove_statement(known, public_locals, stmt.first, module, procs, module_publics),
             _prove_statement(joined, public_locals, stmt.second, module, procs, module_publics),
@@ -258,8 +252,16 @@ def _prove_statement(
         callee = f"{module}.{stmt.func.n}" if module else stmt.func.n
         lemma = callee.replace(".", "_") + "_LE"
         goal = _call_goal(publics, stmt, procs)
-        tail = _prove_statement(known, public_locals, stmt.tail, module, procs, module_publics)
-        return _cases(f"call (_: {goal})", f"by apply {lemma}", tail)
+        n = _length(stmt.prior)
+        joined = _after(known, public_locals, _written(stmt.prior))
+        call_step = f"call (_: {goal}).\nby apply {lemma}."
+        if n == 0 and isinstance(stmt.prior, SkipDeriv) and _match(joined) == _match(known):
+            return f"{call_step}\nskip; progress."
+        return _dispatch(
+            f"seq {n} {n} : ({_match(joined)})",
+            call_step,
+            _prove_statement(known, public_locals, stmt.prior, module, procs, module_publics),
+        )
 
     if isinstance(stmt, ReturnDeriv):
         raise ProofGenerationError("unsupported return derivation")

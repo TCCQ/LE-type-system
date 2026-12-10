@@ -244,7 +244,7 @@ def check_call(
         PCAdjust(pc, rl),
         f"call to '{s.func.name}' destination '{dst.name}'",
     )
-    d = ProcCallDeriv(func=_var(func), ads=[_expr(a) for a in args], tail=SkipDeriv())
+    d = ProcCallDeriv(func=_var(func), ads=[_expr(a) for a in args], dst=_var(dst), prior=SkipDeriv())
     return ProcCall(t=CheckedType(t=None, d=d), dst=dst, func=func, args=args), d
 
 
@@ -292,19 +292,25 @@ def _build(
     if lo >= hi:
         return SkipDeriv()
 
-    seen_while = False
-    for j in range(lo, hi-1):
-        if isinstance(stmts[j], While):
-            first = _build(stmts, ds, lo, j+1, nodes)
-            second = _build(stmts, ds, j+1, hi, nodes)
+    for j in range(lo, hi - 1):
+        if isinstance(stmts[j], While) or isinstance(stmts[j], ProcCall):
+            first = _build(stmts, ds, lo, j + 1, nodes)
+            second = _build(stmts, ds, j + 1, hi, nodes)
             return OrderDeriv(first=first, second=second)
-  
+
     if isinstance(stmts[hi - 1], While):
         prior = _build(stmts, ds, lo, hi - 1, nodes)
         wlocal = cast(WhileDeriv, ds[hi - 1])
         wd = WhileDeriv(prior=prior, cd=wlocal.cd, bd=wlocal.bd, rt=wlocal.rt)
         nodes[hi - 1] = wd
         return wd
+
+    if isinstance(stmts[hi - 1], ProcCall):
+        prior = _build(stmts, ds, lo, hi - 1, nodes)
+        clocal = cast(ProcCallDeriv, ds[hi - 1])
+        cd = ProcCallDeriv(func=clocal.func, ads=clocal.ads, dst=clocal.dst, prior=prior)
+        nodes[hi - 1] = cd
+        return cd
 
     k = hi
     while k > lo and isinstance(stmts[k - 1], Assign):
@@ -322,6 +328,19 @@ def _build(
             nodes[i] = ad
         return ad
 
+    if k < hi and k > lo and isinstance(stmts[k - 1], ProcCall):
+        prior = _build(stmts, ds, lo, k - 1, nodes)
+        clocal = cast(ProcCallDeriv, ds[k - 1])
+        cd = ProcCallDeriv(func=clocal.func, ads=clocal.ads, dst=clocal.dst, prior=prior)
+        nodes[k - 1] = cd
+        after_asns: list[tuple[VarDeriv, Deriv]] = []
+        for i in range(k, hi):
+            after_asns.extend(_asns(ds[i]))
+        ad = AssignsDeriv(asns=after_asns, before=False, tail=cd)
+        for i in range(k, hi):
+            nodes[i] = ad
+        return ad
+
     if isinstance(stmts[lo], If):
         tail = _build(stmts, ds, lo + 1, hi, nodes)
         if_local = cast(IfDeriv, ds[lo])
@@ -334,13 +353,6 @@ def _build(
         )
         nodes[lo] = idd
         return idd
-
-    if isinstance(stmts[lo], ProcCall):
-        tail = _build(stmts, ds, lo + 1, hi, nodes)
-        call_local = cast(ProcCallDeriv, ds[lo])
-        cd = ProcCallDeriv(func=call_local.func, ads=call_local.ads, tail=tail)
-        nodes[lo] = cd
-        return cd
 
     if isinstance(stmts[lo], Assign):
         j = lo

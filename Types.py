@@ -71,7 +71,8 @@ class ReturnDeriv:
 class ProcCallDeriv:
     func: VarDeriv
     ads: list[Deriv]
-    tail: StatementDeriv
+    dst: VarDeriv
+    prior: StatementDeriv
 
 @dataclass
 class SkipDeriv:

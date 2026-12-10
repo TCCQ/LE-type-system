@@ -37,10 +37,11 @@ def _render_output(modules: list[Module[OutputType]]) -> str:
     for m in modules:
         body = print_output_ec([m])
         publics = _public_module_vars(m)
+        procs = {p.name.name: p.t.d for p in m.procs if isinstance(p.t.d, ProcedureDeriv)}
         equivs: list[str] = []
         for p in m.procs:
             if isinstance(p.t.d, ProcedureDeriv):
-                equivs.append(prove_proc(f"{m.name.name}.{p.name.name}", publics, p.t.d))
+                equivs.append(prove_proc(f"{m.name.name}.{p.name.name}", publics, p.t.d, procs))
             else:
                 raise IllFormedTree
         sections.append("\n".join([body, *equivs]))
