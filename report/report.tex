@@ -29,7 +29,65 @@
 
 \section{Introduction}
 
-\todo{set the stage, define low eq, talk about the basic language constructs}
+A procedure can reveal a secret even when it assigns only constants to public
+variables. Suppose \texttt{x} is private and \texttt{y} is public and initially
+zero. After \verb|if (x = 0) { y <- 1; }|, anyone who reads \texttt{y} can tell
+whether \texttt{x} was zero. The information flows through the choice of branch.
+
+We express the security goal by comparing two runs of the same procedure.
+For a set $P$ of public variables, two states are \emph{low equivalent},
+written $\sigma_1 \equiv_P \sigma_2$, when $\sigma_1(v) = \sigma_2(v)$ for
+every $v \in P$. At entry, we require agreement on the public module variables
+and public arguments. Private inputs may differ. The goal is that both runs
+diverge or both terminate, and that terminating runs agree on the final public
+module variables and on the return value whenever the result is public and
+non-\texttt{unit}.
+
+We chose a small, deterministic language so that its typing rules could guide
+proof construction. Our Python checker builds a derivation recording which
+rules each statement satisfies. For the supported fragment, the proof generator
+traverses this tree to produce an EasyCrypt proof script comparing the
+procedure with itself.
+
+\subsection{Basic Language}
+
+A program consists of modules containing mutable global variables and
+procedures. A declaration has an ordinary type and a security label. The
+base types are \texttt{int}, \texttt{bool}, and \texttt{unit}, with list
+types written postfix, as in \texttt{int list}. The two labels are
+\texttt{public} ($\bot$) and \texttt{private} ($\top$), ordered
+$\bot \sqsubseteq \top$. Module variables require an explicit label.
+Arguments, local variables, and procedure results default to \texttt{public}
+when their label is omitted. Literals are public, and an operator takes the
+join of its operand labels. Thus \texttt{x + y} is private if either operand
+is private.
+
+Expressions include literals, variables, arithmetic, comparisons, and Boolean
+operations. Statements execute in order and include assignment
+(\verb|x <- e;|), conditionals (\texttt{if}, \texttt{elif}, \texttt{else}),
+\texttt{while} loops, and calls (\verb|x <@ f(a);|). Every \texttt{return}
+must be the final statement of its procedure, and a non-\texttt{unit}
+procedure must return an expression of its declared type. The checker permits
+calls only in a public control context, since a callee may update a public
+global.
+
+Erasing the labels gives the executable EasyCrypt code for the supported
+fragment. One loop from our worked example illustrates which values the proof
+must track.
+\begin{lstlisting}[basicstyle=\small\ttfamily,columns=fullflexible,keepspaces=true]
+module M = {
+  var x : int :: private;
+  var y, z : int :: public;
+  proc f() : unit = {
+    while (y < z) { x <- x + y; y <- y + 1; }
+  }
+}
+\end{lstlisting}
+Two runs that start with equal values of \texttt{y} and \texttt{z}
+execute the same number of iterations. Each increments \texttt{y} by one
+and leaves \texttt{z} fixed. Their values of \texttt{x} may differ throughout.
+The generated lemma therefore uses \verb|={M.y, M.z}| as both its precondition
+and its postcondition.
 
 
 \subsection{Termination}

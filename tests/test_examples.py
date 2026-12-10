@@ -851,6 +851,26 @@ module M = {
     with pytest.raises(ClearanceError):
         check_program(parsed)
 
+def test_typecheck_rejects_high_pc_call_with_private_destination() -> None:
+    parsed = parse("""
+module M = {
+    var visible : int :: public;
+
+    proc g() : int = {
+        visible <- 1;
+        return 0;
+    }
+
+    proc f(secret : bool :: private) : unit = {
+        var sink : int :: private;
+        if (secret) {
+            sink <@ g();
+        }
+    }
+}
+""")
+    with pytest.raises(ClearanceError, match="requires a public program counter"):
+        check_program(parsed)
 
 def test_typecheck_uses_pc_adjust_and_resets_pc_after_control_flow():
     parsed = parse("""

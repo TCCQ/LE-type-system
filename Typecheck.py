@@ -229,6 +229,10 @@ def check_while(
 def check_call(
     s: ProcCall[InputType], env: Env, procs: ProcEnv, pc: ClearenceLabel
 ) -> tuple[ProcCall[OutputType], StatementDeriv]:
+    if not pc.public:
+        raise ClearanceError(
+            f"call to '{s.func.name}' requires a public program counter"
+        )
     dst = check_var(s.dst, env)
     func = check_var(s.func, env)
     args = [check_expr(a, env, pc) for a in s.args]
