@@ -27,53 +27,27 @@
 
 \begin{document}
 
+\maketitle
+
 \section{Introduction}
 
-A procedure can reveal a secret even when it assigns only constants to public
-variables. Suppose \texttt{x} is private and \texttt{y} is public and initially
-zero. After \verb|if (x = 0) { y <- 1; }|, anyone who reads \texttt{y} can tell
-whether \texttt{x} was zero. The information flows through the choice of branch.
+We are interested in writing programs that operate on information of varying levels of intended privacy. To that end, we want to know statically that information stored in supposedly private variables remains private and that running the program does not expose or leak any of said information to observers who may only observe the value of non-private variables.
+
+A motivating example that could be missed by a programmer could be: Suppose \texttt{x} is private and \texttt{y} is public and initially zero. After \verb|if (x = 0) { y <- 1; }|, anyone who reads \texttt{y} can tell whether \texttt{x} was zero. The information flows through the choice of branch. 
 
 We express the security goal by comparing two runs of the same procedure.
-For a set $P$ of public variables, two states are \emph{low equivalent},
-written $\sigma_1 \equiv_P \sigma_2$, when $\sigma_1(v) = \sigma_2(v)$ for
-every $v \in P$. At entry, we require agreement on the public module variables
-and public arguments. Private inputs may differ. The goal is that both runs
-diverge or both terminate, and that terminating runs agree on the final public
-module variables and on the return value whenever the result is public and
-non-\texttt{unit}.
+For a set $P$ of public variables, two states (collections of variables) $\sigma_1,\sigma_2$ are \emph{low equivalent}, written $\sigma_1 \equiv_P \sigma_2$, when $\sigma_1(v) = \sigma_2(v)$ for all $v \in P$.
 
-We chose a small, deterministic language so that its typing rules could guide
-proof construction. Our Python checker builds a derivation recording which
-rules each statement satisfies. For the supported fragment, the proof generator
-traverses this tree to produce an EasyCrypt proof script comparing the
-procedure with itself.
+We would like to know statically that for all low equivalent input states, the procedure produces a low equivalent output state. Thus observing only public variables does not expose any information about private variables, which may or may not be equivalent at the beginning or end of separate executions of the procedure.
+
+Additionally, non-termination is considered an observable effect, so the termination behavior of a secure program must be dictated entirely by the public variables in scope.
+
+We chose a small, deterministic language so that its typing rules could guide proof construction. Our Python checker builds a derivation recording which rules each statement satisfies. For the supported fragment, the proof generator traverses this tree to produce an EasyCrypt proof script comparing the procedure with itself.
 
 \subsection{Basic Language}
 
-A program consists of modules containing mutable global variables and
-procedures. A declaration has an ordinary type and a security label. The
-base types are \texttt{int}, \texttt{bool}, and \texttt{unit}, with list
-types written postfix, as in \texttt{int list}. The two labels are
-\texttt{public} ($\bot$) and \texttt{private} ($\top$), ordered
-$\bot \sqsubseteq \top$. Module variables require an explicit label.
-Arguments, local variables, and procedure results default to \texttt{public}
-when their label is omitted. Literals are public, and an operator takes the
-join of its operand labels. Thus \texttt{x + y} is private if either operand
-is private.
+We take our source language to be the deterministic fragment of EasyCrypt's procedure langauge, enriched with explicit labels on the variables, arguments, and return variables. This way erasing the labels gives an equivalent program in the EasyCrypt procedure language. A module might look like:
 
-Expressions include literals, variables, arithmetic, comparisons, and Boolean
-operations. Statements execute in order and include assignment
-(\verb|x <- e;|), conditionals (\texttt{if}, \texttt{elif}, \texttt{else}),
-\texttt{while} loops, and calls (\verb|x <@ f(a);|). Every \texttt{return}
-must be the final statement of its procedure, and a non-\texttt{unit}
-procedure must return an expression of its declared type. The checker permits
-calls only in a public control context, since a callee may update a public
-global.
-
-Erasing the labels gives the executable EasyCrypt code for the supported
-fragment. One loop from our worked example illustrates which values the proof
-must track.
 \begin{lstlisting}[basicstyle=\small\ttfamily,columns=fullflexible,keepspaces=true]
 module M = {
   var x : int :: private;
@@ -83,12 +57,10 @@ module M = {
   }
 }
 \end{lstlisting}
-Two runs that start with equal values of \texttt{y} and \texttt{z}
-execute the same number of iterations. Each increments \texttt{y} by one
-and leaves \texttt{z} fixed. Their values of \texttt{x} may differ throughout.
-The generated lemma therefore uses \verb|={M.y, M.z}| as both its precondition
-and its postcondition.
 
+Where labels are omitted they default to \texttt{public}. Note that the labels in the language are elements of the two element lattice of $\bot,\top$ (\texttt{public} and \texttt{private} respectively), but the typing rules apply for any lattice of security labels.
+
+For each procedure in the source module we construct an EasyCrypt lemma proving that for all preconditions asserting low equivalence over the procedure arguments and module globals, that said variables and the return value if relevant are low equivalent in the postcondition.
 
 \subsection{Termination}
 
@@ -98,7 +70,7 @@ Since the goal of the project is to produce EasyCrypt proofs of the low equivale
 
 In addition to traditional type checking, we check source programs for adherence to the following typing judgments. Let $\si$ be the context of security labels associated with each variable. Let $\si(pc)$ be the label associated with the program counter, which is disjoint from the set of labels of all variables in $\si$. The typing rules presented here are taken largely from \cite{termination}.
 
-\subsubsection{Assignment}
+\subsection{Assignment}
 
 In prose, the rule enforces both that one cannot directly assign from greater clearance to lesser, and that no covert flow can happen via control flow by taking the meet of the source label and the program counter, which serves as a guard representing the control flow information required to reach the current assignment.
 
@@ -111,7 +83,9 @@ In prose, the rule enforces both that one cannot directly assign from greater cl
 \end{prooftree}
 \end{displaymath}
 
-\subsubsection{Sequential Composition}
+\subsection{Sequential Composition}
+
+The sequencing of statements is straightforward:
 
 \begin{displaymath}
 \begin{prooftree}
@@ -121,9 +95,7 @@ In prose, the rule enforces both that one cannot directly assign from greater cl
 \end{prooftree}
 \end{displaymath}
 
-\todo{something to say?}
-
-\subsubsection{Skip}
+\subsection{Skip}
 
 Unsurprisingly taking no action is secure regardless of context:
 
@@ -133,7 +105,7 @@ Unsurprisingly taking no action is secure regardless of context:
 \end{prooftree}
 \end{displaymath}
 
-\subsubsection{Conditional Control Flow}
+\subsection{Conditional Control Flow}
 
 Our rule must capture the basic compositional requirements that both arms and the condition of an conditional expression are secure for the entirety to be secure, but also set up the other half of the $pc$ machinery to prevent covert flows from the condition which may be private to public variables via assignments in each arm.
 
@@ -148,7 +120,7 @@ Our rule must capture the basic compositional requirements that both arms and th
 \end{prooftree}
 \end{displaymath}
 
-\subsubsection{While Loops}
+\subsection{While Loops}
 
 As stated above we must require that our programs have termination behavior decidable from only the variables with low clearance. We achieve this by simply restricting the looping condition to be low, and also that the program counter be low. That way the termination of the loop when encountered is synchronous with respect to the low variables, and the control flow necessary to reach a potentially diverging while loop is also synchronous.
 
@@ -161,17 +133,37 @@ As stated above we must require that our programs have termination behavior deci
 \end{prooftree}
 \end{displaymath}
 
-\subsubsection{Procedure Calls}
+\subsection{Procedure Calls}
 
 As with while loops, we must restrict when subroutines may be invoked, as they may alter the termination behavior of a program, for instance if the procedure being called diverges for all inputs, we cannot allow it to be called inside of a high clearance conditional branch. Thankfully this is as simple as requiring $pc$ be low.
 
-\todo{What exactly should the rule be?}
+Let $a_i$ be the $i$th supplied argument to a procedure call site from $0$ to $n-1$, with $l_i = \si(a_i)$, and $l_i'$ be the label declared for $a_i$ in the signature of the procedure. Let $l_r$ be the declared label for the return value of the procedure. 
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{\forall i \in \{0\dots n-1\} . l_i \sqsubseteq l_i'}
+  \hypo{\si(pc) = \bot}
+  \hypo{l_r \sqsubseteq \si(x)}
+  \infer3[Procedure Call]{x\ \texttt{<@}\ g(a_0,\dots , a_{n-1}) \secure}
+\end{prooftree}
+\end{displaymath}
+
+\subsection{Procedure Return}
+
+Let $l_r$ be the label associated with the return value of the current procedure in its signature. A \texttt{return} statement may only occur in the tail position of the procedure. The associate rule is simple:
+
+\begin{displaymath}
+\begin{prooftree}
+  \hypo{l_r \sqsubseteq \si(x)}
+  \infer1[Procedure Return]{\texttt{return}\ x \secure}
+\end{prooftree}
+\end{displaymath}
 
 \section{Implementation}
 
 Our implementation is written in Python, and functions by parsing the source code into an abstract syntax tree and producing a witness that the syntax tree conforms to the rules above. This witness value is structured as a tree following the typing derivation tree. If a witness can be constructed for each procedure in the source module, then the source module stripped of clearance labels can be emitted as a valid EasyCrypt module. Then for each procedure in the module a lemma asserting low equivalence with respect to the relevant variables can be emitted simply by pretty printing the witness tree value. This resulting module and lemmas can then be verified with EasyCrypt.
 
-To enable this approach and minimize the amount of EasyCrypt internal state that must be modeled in order to produce valid proofs in general, the derivation tree is structured in such a way that all of the structural requirements of the EasyCrypt proof are met by construction of the witness. \todo{be specific, while if ordering w/ seq etc}
+To enable this approach and minimize the amount of EasyCrypt internal state that must be modeled in order to produce valid proofs in general, the derivation tree is structured in such a way that all of the structural requirements of the EasyCrypt proof are met by construction of the witness. The primary situation in which the derivation tree differs structurally from the syntax tree is when mixing \texttt{if} and \texttt{while} statements in sequence, as EasyCrypt's tactics require \texttt{if} statements to occur at the beginning of the program fragment and \texttt{while} to appear at the end for the associated tactics to fire. This can be remedied by cutting the program at specified points with the \texttt{seq} tactic. 
 
 \section{Bibliography}
 \printbibliography
